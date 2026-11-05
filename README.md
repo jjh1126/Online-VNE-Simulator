@@ -35,3 +35,7 @@ Each run writes `summary.csv`, `runs.csv`, and `requests.csv` to a timestamped r
 `requests.csv` includes `embedding_time_ms` alongside `accepted` (1/0) and `reason` for measurement-window requests, excluding warmup. `runs.csv` and `summary.csv` report total, accepted, and rejected embedding time sums and averages; averages use the corresponding request counts and are 0 for empty groups.
 
 RFD precomputation is recorded separately as `initialization_ms` in `runs.csv` and `total_initialization_ms` in `summary.csv` (0 for BCP and ViNE). Embedding times exclude this initialization; existing runtime columns still include initialization and warmup.
+
+## Baseline validation
+
+The ViNEYard-LB implementations were cross-checked against a publicly available implementation. No public implementation of VNE-RFD was available for direct cross-validation. However, VNE-RFD consistently outperformed ViNEYard-LB on the Columbus ISP topology under both default and varying VNR arrival rates, reproducing the relative performance ordering reported in the original VNE-RFD study.
