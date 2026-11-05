@@ -38,4 +38,4 @@ RFD precomputation is recorded separately as `initialization_ms` in `runs.csv` a
 
 ## Baseline validation
 
-The ViNEYard-LB implementations were cross-checked against a publicly available implementation. No public implementation of VNE-RFD was available for direct cross-validation. However, VNE-RFD consistently outperformed ViNEYard-LB on the Columbus ISP topology under both default and varying VNR arrival rates, reproducing the relative performance ordering reported in the original VNE-RFD study.
+The ViNEYard-LB implementations were cross-checked against a publicly available repository(https://github.com/shaeri/vne-sim) by Haeri and Trajkovic (IEEE Trans. Cybernetics, 2018). No public implementation of VNE-RFD was available for direct cross-validation. However, VNE-RFD consistently outperformed ViNEYard-LB on Columbus under both default and varying VNR arrival rates, consistent with the relative performance ordering reported in the original VNE-RFD study.
