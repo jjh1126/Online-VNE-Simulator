@@ -12,6 +12,11 @@ std::optional<Embedding> embedBcp(
     SubstrateGraph& graph, const VirtualNetworkRequest& request,
     bool firstRequest, AlgorithmConfig config, RejectReason* reason);
 
+std::optional<Embedding> embedMatchedGreedy(
+    SubstrateGraph& graph, const VirtualNetworkRequest& request,
+    GreedyObjective objective, const AlgorithmConfig& config,
+    const RFDAlgorithm& rfd, RejectReason* reason);
+
 namespace {
 
 double cpuUtilization(const SubstrateGraph& graph) {
@@ -51,7 +56,8 @@ SimulationResult Simulator::run() {
       config_.randomizedVineyard ? VineyardMode::Randomized : VineyardMode::Deterministic,
       config_.algorithm, config_.substrateSeed, config_.requestSeed);
   double initializationMs = 0.0;
-  if (!config_.useBcp && !config_.useVineyard) {
+  if (config_.greedyObjective == GreedyObjective::Rfd ||
+      (!config_.greedyObjective && !config_.useBcp && !config_.useVineyard)) {
     const auto initializationStarted = std::chrono::steady_clock::now();
     algorithm.initialize(substrate_);
     initializationMs = std::chrono::duration<double, std::milli>(
@@ -69,7 +75,10 @@ SimulationResult Simulator::run() {
   std::priority_queue<std::pair<int, int>, std::vector<std::pair<int, int>>, std::greater<>> departures;
   SimulationResult result;
   result.summary.initializationMs = initializationMs;
-  if (config_.useBcp) {
+  if (config_.greedyObjective) {
+    result.summary.algorithm = *config_.greedyObjective == GreedyObjective::Rfd
+        ? "VNE-RFD-G" : "VNE-BCP-G";
+  } else if (config_.useBcp) {
     result.summary.algorithm = "VNE-BCP";
   } else if (config_.useVineyard) {
     result.summary.algorithm = config_.randomizedVineyard ? "R-ViNE-LB" : "D-ViNE-LB";
@@ -95,7 +104,10 @@ SimulationResult Simulator::run() {
       const auto embeddingStarted = measured
           ? std::chrono::steady_clock::now()
           : std::chrono::steady_clock::time_point{};
-      auto embedding = config_.useBcp
+      auto embedding = config_.greedyObjective
+          ? embedMatchedGreedy(substrate_, request, *config_.greedyObjective,
+                               config_.algorithm, algorithm, &reason)
+          : config_.useBcp
           ? embedBcp(substrate_, request, firstRequest,
                      config_.algorithm, &reason)
           : config_.useVineyard

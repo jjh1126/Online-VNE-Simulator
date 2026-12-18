@@ -1,4 +1,6 @@
-#include "algorithms/vne_algorithm.hpp"
+#include "algorithms/rfd_algorithm.hpp"
+
+#include "rfd_helpers.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -235,10 +237,25 @@ class BcpAlgorithm final : public VNEAlgorithm {
  public:
   explicit BcpAlgorithm(AlgorithmConfig config) : config_(config) {}
 
+  std::optional<Embedding> embedMatched(
+      SubstrateGraph& graph, const VirtualNetworkRequest& request,
+      GreedyObjective objective, const RFDAlgorithm& rfd, RejectReason* reason) {
+    return embedGreedy(graph, request, reason, objective, &rfd);
+  }
+
   std::optional<Embedding> embed(
       SubstrateGraph& graph, const VirtualNetworkRequest& request,
       bool firstRequest, RejectReason* reason) override {
     (void)firstRequest;
+    return embedGreedy(graph, request, reason, std::nullopt, nullptr);
+  }
+
+ private:
+  std::optional<Embedding> embedGreedy(
+      SubstrateGraph& graph, const VirtualNetworkRequest& request,
+      RejectReason* reason, std::optional<GreedyObjective> objective,
+      const RFDAlgorithm* rfd) {
+    const bool useRfd = objective == GreedyObjective::Rfd;
     if (reason) *reason = RejectReason::Route;
     if (request.nodes.size() > static_cast<size_t>(graph.nodeCount)) {
       if (reason) *reason = RejectReason::Cpu;
@@ -247,9 +264,12 @@ class BcpAlgorithm final : public VNEAlgorithm {
 
     const SubstrateSnapshot requestStart = graph.snapshot();
     const auto incident = bcpIncidence(request);
-    const int root = bcpRootNode(request, incident);
+    const int root = objective ? rootNode(request, incident)
+                               : bcpRootNode(request, incident);
     const auto order = bcpBfsOrder(request, incident, root);
-    const auto selectedRoot = bcpFirstNodeMapping(graph, request, root);
+    const auto selectedRoot = objective
+        ? refineRoot(graph, request, incident, root, config_.maxD)
+        : bcpFirstNodeMapping(graph, request, root);
     if (!selectedRoot) {
       if (reason) *reason = RejectReason::Cpu;
       return std::nullopt;
@@ -260,7 +280,8 @@ class BcpAlgorithm final : public VNEAlgorithm {
         std::vector<char>(graph.nodeCount, 0),
         std::vector<char>(request.edges.size(), 0)};
 
-    const auto evaluate = [&](int virtualNode, NodeId substrate)
+    const auto evaluate = [&](int virtualNode, NodeId substrate,
+                              double before)
         -> std::optional<BcpCandidate> {
       if (mapping.usedNodes[substrate] ||
           graph.cpuResidual[substrate] + kEps <
@@ -298,10 +319,17 @@ class BcpAlgorithm final : public VNEAlgorithm {
 
       std::optional<BcpCandidate> output;
       if (feasible) {
-        output = BcpCandidate{
-            substrate,
-            boundaryLossObjective(graph, requestStart, graph.snapshot(), config_),
-            mapping, graph.snapshot()};
+        const double score = [&] {
+          if (!objective || !useRfd)
+            return boundaryLossObjective(graph, requestStart, graph.snapshot(), config_);
+          double pathCost = 0.0;
+          for (int edge : pending)
+            pathCost += request.edges[edge].bandwidth *
+                static_cast<double>(mapping.paths[edge].size());
+          return candidateCost(config_, request.nodes[virtualNode].cpu, pathCost,
+                               before, rfd->measure(graph).fragmentationCost);
+        }();
+        output = BcpCandidate{substrate, score, mapping, graph.snapshot()};
       }
       graph.restore(committed);
       mapping = backup;
@@ -312,9 +340,16 @@ class BcpAlgorithm final : public VNEAlgorithm {
       const int virtualNode = order[index];
       std::vector<BcpCandidate> candidates;
       bool hasCpuCandidate = false;
+      if (index == 0 && objective) {
+        graph.allocateCpu(*selectedRoot, request.nodes[virtualNode].cpu);
+        mapping.nodes[virtualNode] = *selectedRoot;
+        mapping.usedNodes[*selectedRoot] = 1;
+        continue;
+      }
+      const double before = useRfd ? rfd->measure(graph).fragmentationCost : 0.0;
       if (index == 0) {
         hasCpuCandidate = true;
-        if (const auto candidate = evaluate(virtualNode, *selectedRoot))
+        if (const auto candidate = evaluate(virtualNode, *selectedRoot, before))
           candidates.push_back(*candidate);
       } else {
         for (NodeId substrate = 0; substrate < graph.nodeCount; ++substrate) {
@@ -322,7 +357,7 @@ class BcpAlgorithm final : public VNEAlgorithm {
               graph.cpuResidual[substrate] + kEps <
                   request.nodes[virtualNode].cpu) continue;
           hasCpuCandidate = true;
-          if (const auto candidate = evaluate(virtualNode, substrate))
+          if (const auto candidate = evaluate(virtualNode, substrate, before))
             candidates.push_back(*candidate);
         }
       }
@@ -357,18 +392,19 @@ class BcpAlgorithm final : public VNEAlgorithm {
       output.cost += request.edges[edge].bandwidth *
           static_cast<double>(mapping.paths[edge].size());
     }
-    const auto components = boundaryLossComponents(
-        graph, requestStart, graph.snapshot());
-    output.boundaryLossComponentsValid = true;
-    output.nodeBoundaryLossCost = components.node;
-    output.linkBoundaryLossCost = components.link;
-    output.boundaryLossObjective = config_.beta * components.link +
-        config_.gamma * components.node;
+    if (!useRfd) {
+      const auto components = boundaryLossComponents(
+          graph, requestStart, graph.snapshot());
+      output.boundaryLossComponentsValid = true;
+      output.nodeBoundaryLossCost = components.node;
+      output.linkBoundaryLossCost = components.link;
+      output.boundaryLossObjective = config_.beta * components.link +
+          config_.gamma * components.node;
+    }
     if (reason) *reason = RejectReason::None;
     return output;
   }
 
- private:
   AlgorithmConfig config_;
 };
 
@@ -378,6 +414,13 @@ std::optional<Embedding> embedBcp(
     SubstrateGraph& graph, const VirtualNetworkRequest& request,
     bool firstRequest, AlgorithmConfig config, RejectReason* reason) {
   return BcpAlgorithm(config).embed(graph, request, firstRequest, reason);
+}
+
+std::optional<Embedding> embedMatchedGreedy(
+    SubstrateGraph& graph, const VirtualNetworkRequest& request,
+    GreedyObjective objective, const AlgorithmConfig& config,
+    const RFDAlgorithm& rfd, RejectReason* reason) {
+  return BcpAlgorithm(config).embedMatched(graph, request, objective, rfd, reason);
 }
 
 }  // namespace vne

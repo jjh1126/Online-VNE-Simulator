@@ -93,6 +93,15 @@ inline std::string algorithmParameterSuffix(
   } else if (algorithm == "VNE-BCP") {
     output << "_b" << compactDouble(config.beta)
            << "_g" << compactDouble(config.gamma);
+  } else if (algorithm == "VNE-RFD-G") {
+    output << "_tau" << config.tau << "_maxd" << config.maxD
+           << "_a" << compactDouble(config.alpha)
+           << "_b" << compactDouble(config.beta)
+           << "_l" << compactDouble(config.lambda);
+  } else if (algorithm == "VNE-BCP-G") {
+    output << "_maxd" << config.maxD
+           << "_b" << compactDouble(config.beta)
+           << "_g" << compactDouble(config.gamma);
   } else if (algorithm == "D-ViNE-LB") {
     output << "_timeout" << config.vineTimeoutMs;
   } else if (algorithm == "R-ViNE-LB") {

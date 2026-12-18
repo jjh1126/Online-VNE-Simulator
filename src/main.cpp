@@ -45,7 +45,7 @@ double parseDouble(const std::string& value, const char* name) {
   throw std::runtime_error(std::string("invalid ") + name + ": " + value);
 }
 void usage() {
-  std::cout << "Usage: vne_sim --case CASE --seed N [--input-dir DIR] [--results-dir DIR] [--seed-offset N] [--sample-mode paired|cartesian] [--algo VNE-RFD-B|VNE-RFD-D|VNE-BCP|D-ViNE-LB|R-ViNE-LB] ...\n";
+  std::cout << "Usage: vne_sim --case CASE --seed N [--input-dir DIR] [--results-dir DIR] [--seed-offset N] [--sample-mode paired|cartesian] [--algo VNE-RFD-B|VNE-RFD-D|VNE-RFD-G|VNE-BCP|VNE-BCP-G|D-ViNE-LB|R-ViNE-LB] ...\n";
 }
 Options parse(int argc, char** argv) {
   Options output;
@@ -88,7 +88,7 @@ Options parse(int argc, char** argv) {
   if (output.horizonProvided && output.measurementWindow > 0) throw std::runtime_error("--horizon and --measurement-window are mutually exclusive");
   if (output.measurementWindow > 0) output.horizon = output.warmup + output.measurementWindow;
   if (output.horizon > 0 && output.warmup >= output.horizon) throw std::runtime_error("warmup must be smaller than the simulation horizon");
-  if (output.algorithm != "VNE-RFD-B" && output.algorithm != "VNE-RFD-D" && output.algorithm != "VNE-BCP" && output.algorithm != "D-ViNE-LB" && output.algorithm != "R-ViNE-LB") throw std::runtime_error("unknown --algo value");
+  if (output.algorithm != "VNE-RFD-B" && output.algorithm != "VNE-RFD-D" && output.algorithm != "VNE-BCP" && output.algorithm != "VNE-RFD-G" && output.algorithm != "VNE-BCP-G" && output.algorithm != "D-ViNE-LB" && output.algorithm != "R-ViNE-LB") throw std::runtime_error("unknown --algo value");
   if (output.sampleMode != "paired" && output.sampleMode != "cartesian") throw std::runtime_error("--sample-mode must be paired or cartesian");
   if (!output.threadsProvided) {
     output.threads = static_cast<int>(std::thread::hardware_concurrency());
@@ -137,6 +137,13 @@ int main(int argc, char** argv) {
     if (options.algorithm == "VNE-BCP") addJobs(vne::RFDVariant::BreadthFirst, true, false, false);
     if (options.algorithm == "D-ViNE-LB") addJobs(vne::RFDVariant::BreadthFirst, false, true, false);
     if (options.algorithm == "R-ViNE-LB") addJobs(vne::RFDVariant::BreadthFirst, false, true, true);
+    std::optional<vne::GreedyObjective> greedyObjective;
+    if (options.algorithm == "VNE-RFD-G")
+      greedyObjective = vne::GreedyObjective::Rfd;
+    if (options.algorithm == "VNE-BCP-G")
+      greedyObjective = vne::GreedyObjective::BoundaryLoss;
+    if (greedyObjective)
+      addJobs(vne::RFDVariant::BreadthFirst, false, false, false);
     std::atomic<size_t> next{0};
     std::atomic<size_t> completed{0};
     std::mutex resultMutex, errorMutex;
@@ -154,6 +161,7 @@ int main(int argc, char** argv) {
             const Job job = jobs[index];
             vne::SimulatorConfig config;
             config.algorithm = options.rfd;
+            config.greedyObjective = greedyObjective;
             config.useBcp = job.useBcp;
             config.useVineyard = job.useVineyard;
             config.randomizedVineyard = job.randomizedVineyard;

@@ -14,6 +14,7 @@ struct SimulatorConfig {
   bool useBcp = false;
   bool useVineyard = false;
   bool randomizedVineyard = false;
+  std::optional<GreedyObjective> greedyObjective;
 };
 
 class Simulator {

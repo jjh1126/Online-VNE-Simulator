@@ -1,5 +1,7 @@
 #include "algorithms/rfd_algorithm.hpp"
 
+#include "rfd_helpers.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -42,13 +44,6 @@ double linkSelectionScore(
     const AlgorithmConfig& config, double bandwidth, const Path& path,
     double before, double after) {
   return config.beta * bandwidth * static_cast<double>(path.edges.size()) +
-      config.lambda * (after - before);
-}
-
-double candidateCost(
-    const AlgorithmConfig& config, double cpuCost, double pathCost,
-    double before, double after) {
-  return config.alpha * cpuCost + config.beta * pathCost +
       config.lambda * (after - before);
 }
 
@@ -150,24 +145,6 @@ int hopDistance(const SubstrateGraph& graph, NodeId source, NodeId target) {
   return std::numeric_limits<int>::max() / 4;
 }
 
-int rootNode(const VirtualNetworkRequest& request, const std::vector<std::vector<int>>& incident) {
-  int best = 0; int bestDegree = -1; double bestCpu = -1.0, bestBandwidth = -1.0;
-  for (int node = 0; node < static_cast<int>(request.nodes.size()); ++node) {
-    double bandwidth = 0.0;
-    for (int edge : incident[node]) bandwidth += request.edges[edge].bandwidth;
-    const int degree = static_cast<int>(incident[node].size());
-    if (degree > bestDegree ||
-        (degree == bestDegree &&
-         (request.nodes[node].cpu > bestCpu + kEps ||
-          (std::abs(request.nodes[node].cpu - bestCpu) <= kEps &&
-           (bandwidth > bestBandwidth + kEps ||
-            (std::abs(bandwidth - bestBandwidth) <= kEps && node < best)))))) {
-      best = node; bestDegree = degree; bestCpu = request.nodes[node].cpu; bestBandwidth = bandwidth;
-    }
-  }
-  return best;
-}
-
 std::vector<int> visitOrder(
     const VirtualNetworkRequest& request, const std::vector<std::vector<int>>& incident,
     int root, RFDVariant variant) {
@@ -186,6 +163,53 @@ std::vector<int> visitOrder(
 }
 
 }  // namespace
+
+double candidateCost(
+    const AlgorithmConfig& config, double cpuCost, double pathCost,
+    double before, double after) {
+  return config.alpha * cpuCost + config.beta * pathCost +
+      config.lambda * (after - before);
+}
+
+int rootNode(const VirtualNetworkRequest& request, const std::vector<std::vector<int>>& incident) {
+  int best = 0; int bestDegree = -1; double bestCpu = -1.0, bestBandwidth = -1.0;
+  for (int node = 0; node < static_cast<int>(request.nodes.size()); ++node) {
+    double bandwidth = 0.0;
+    for (int edge : incident[node]) bandwidth += request.edges[edge].bandwidth;
+    const int degree = static_cast<int>(incident[node].size());
+    if (degree > bestDegree ||
+        (degree == bestDegree &&
+         (request.nodes[node].cpu > bestCpu + kEps ||
+          (std::abs(request.nodes[node].cpu - bestCpu) <= kEps &&
+           (bandwidth > bestBandwidth + kEps ||
+            (std::abs(bandwidth - bestBandwidth) <= kEps && node < best)))))) {
+      best = node; bestDegree = degree; bestCpu = request.nodes[node].cpu; bestBandwidth = bandwidth;
+    }
+  }
+  return best;
+}
+
+std::optional<NodeId> refineRoot(
+    const SubstrateGraph& graph, const VirtualNetworkRequest& request,
+    const std::vector<std::vector<int>>& incident, int root, int maxD) {
+  std::vector<std::vector<NodeId>> feasible(request.nodes.size());
+  for (int node = 0; node < static_cast<int>(request.nodes.size()); ++node) for (NodeId candidate = 0; candidate < graph.nodeCount; ++candidate) if (graph.cpuResidual[candidate] + kEps >= request.nodes[node].cpu) feasible[node].push_back(candidate);
+  for (const auto& candidates : feasible) if (candidates.empty()) return std::nullopt;
+  std::mt19937_64 random(static_cast<std::uint64_t>(request.id + 1) * 0x9e3779b97f4a7c15ULL);
+  std::uniform_int_distribution<int> choose(0, static_cast<int>(feasible[root].size()) - 1);
+  NodeId current = feasible[root][choose(random)];
+  std::vector<int> neighbors; for (int edge : incident[root]) neighbors.push_back(request.edges[edge].a == root ? request.edges[edge].b : request.edges[edge].a);
+  std::sort(neighbors.begin(), neighbors.end()); neighbors.erase(std::unique(neighbors.begin(), neighbors.end()), neighbors.end());
+  for (int iteration = 0; iteration < 2048; ++iteration) {
+    const NodeId previous = current; std::vector<NodeId> closest;
+    for (int virtualNode : neighbors) { NodeId best = -1; int distance = std::numeric_limits<int>::max(); for (NodeId candidate : feasible[virtualNode]) { const int nextDistance = hopDistance(graph, current, candidate); if (nextDistance < distance || (nextDistance == distance && (best < 0 || candidate < best))) best = candidate, distance = nextDistance; } closest.push_back(best); }
+    NodeId best = -1; long long sumBest = std::numeric_limits<long long>::max();
+    for (NodeId candidate : feasible[root]) { long long sum = 0; for (NodeId neighbor : closest) sum += hopDistance(graph, candidate, neighbor); if (sum < sumBest || (sum == sumBest && (best < 0 || candidate < best))) best = candidate, sumBest = sum; }
+    current = best;
+    if (hopDistance(graph, previous, current) < maxD) break;
+  }
+  return current;
+}
 
 RFDAlgorithm::RFDAlgorithm(RFDVariant variant, AlgorithmConfig config)
     : variant_(variant), config_(config) {}
@@ -280,27 +304,8 @@ std::optional<Embedding> RFDAlgorithm::embed(
   const auto order = visitOrder(request, incident, root, variant_);
   MappingState state{std::vector<NodeId>(request.nodes.size(), -1), std::vector<std::vector<EdgeId>>(request.edges.size()), std::vector<char>(graph.nodeCount, 0)};
 
-  const auto refine = [&]() -> std::optional<NodeId> {
-    std::vector<std::vector<NodeId>> feasible(request.nodes.size());
-    for (int node = 0; node < static_cast<int>(request.nodes.size()); ++node) for (NodeId candidate = 0; candidate < graph.nodeCount; ++candidate) if (graph.cpuResidual[candidate] + kEps >= request.nodes[node].cpu) feasible[node].push_back(candidate);
-    for (const auto& candidates : feasible) if (candidates.empty()) return std::nullopt;
-    std::mt19937_64 random(static_cast<std::uint64_t>(request.id + 1) * 0x9e3779b97f4a7c15ULL);
-    std::uniform_int_distribution<int> choose(0, static_cast<int>(feasible[root].size()) - 1);
-    NodeId current = feasible[root][choose(random)];
-    std::vector<int> neighbors; for (int edge : incident[root]) neighbors.push_back(request.edges[edge].a == root ? request.edges[edge].b : request.edges[edge].a);
-    std::sort(neighbors.begin(), neighbors.end()); neighbors.erase(std::unique(neighbors.begin(), neighbors.end()), neighbors.end());
-    for (int iteration = 0; iteration < 2048; ++iteration) {
-      const NodeId previous = current; std::vector<NodeId> closest;
-      for (int virtualNode : neighbors) { NodeId best = -1; int distance = std::numeric_limits<int>::max(); for (NodeId candidate : feasible[virtualNode]) { const int nextDistance = hopDistance(graph, current, candidate); if (nextDistance < distance || (nextDistance == distance && (best < 0 || candidate < best))) best = candidate, distance = nextDistance; } closest.push_back(best); }
-      NodeId best = -1; long long sumBest = std::numeric_limits<long long>::max();
-      for (NodeId candidate : feasible[root]) { long long sum = 0; for (NodeId neighbor : closest) sum += hopDistance(graph, candidate, neighbor); if (sum < sumBest || (sum == sumBest && (best < 0 || candidate < best))) best = candidate, sumBest = sum; }
-      current = best;
-      if (hopDistance(graph, previous, current) < config_.maxD) break;
-    }
-    return current;
-  };
   // Algorithm 3 is defined for the first VNR while the substrate is unused.
-  const std::optional<NodeId> forcedRoot = firstRequest ? refine() : std::nullopt;
+  const std::optional<NodeId> forcedRoot = firstRequest ? refineRoot(graph, request, incident, root, config_.maxD) : std::nullopt;
   if (firstRequest && !forcedRoot) { if (reason) *reason = RejectReason::Cpu; return std::nullopt; }
 
   const auto routePending = [&](int virtualNode, double* added) {

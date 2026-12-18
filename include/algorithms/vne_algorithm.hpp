@@ -7,6 +7,8 @@
 
 namespace vne {
 
+enum class GreedyObjective { Rfd, BoundaryLoss };
+
 struct Embedding {
   int departure = 0;
   std::vector<NodeId> virtualToSubstrate;
